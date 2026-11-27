@@ -39,16 +39,31 @@ while true; do
 
     case $choice in
         1)
-            echo "Create Database"
+
+            read -p "Please enter the name of the database: " name
+            mkdir Databases/$name
+            echo "The Database has been created."
+            #pwd
             ;;
         2)
-            echo "List Databases"
+	    echo  "Current Databases are : "
+	    ls -1r Databases 
             ;;
         3)
-            echo "Connect To Database"
+            read -p "Please enter the name of the database you want to connect to : " conn
+            cd Databases/$conn
+            echo "You are now connected to the database $conn"
+            #pwd
             ;;
         4)
-            echo "Drop Database"
+            read -p "Please enter the name of the database you want to drop : " drop
+            if [[ -d Databases/$drop ]]
+            then
+            	rm -rf Databases/$drop
+            	echo "Database has been removed."
+            else
+                echo "This database doesn't exist."
+            fi
             ;;
         5)
             echo "Goodbye!"
@@ -58,4 +73,4 @@ while true; do
             echo "Invalid option"
             ;;
     esac
-done
+done 
