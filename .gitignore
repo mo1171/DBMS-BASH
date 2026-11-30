@@ -11,3 +11,10 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# VS Code & Debugger
+.vscode/
+launch.json
+.bashdb*
+*bash_debugger*
+

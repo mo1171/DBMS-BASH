@@ -26,7 +26,7 @@ storage_create_table() {
 
     echo "$meta_spec" > "$meta_file"
     touch "$data_file"
-    log_info "Created table: ${db_name}.${table_name}"
+    
     return 0
 }
 
@@ -58,6 +58,5 @@ storage_drop_table() {
     fi
 
     rm -f "$meta_file" "$data_file"
-    log_info "Dropped table: ${db_name}.${table_name}"
     return 0
 }

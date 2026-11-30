@@ -20,7 +20,6 @@ storage_create_db() {
         return 1
     fi
 
-    log_info "Database: ${db_name} has been created."
     return 0
 }
 
@@ -54,6 +53,5 @@ storage_drop_db() {
         return 1
     fi
 
-    log_info "Dropped database: ${db_name}"
     return 0
 }
