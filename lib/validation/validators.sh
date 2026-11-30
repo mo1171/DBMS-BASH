@@ -3,7 +3,6 @@
 # lib/validation/validators.sh - Input & Metadata Validation Rules
 # ==============================================================================
 
-
 # Validate database or table identifier name
 # Rules: Non-empty, starts with a letter, contains only alphanumeric and underscores
 validate_identifier() {
@@ -86,17 +85,28 @@ validate_not_null() {
 }
 
 # Check that value does not already exist in the column
+# Usage: validate_unique <data_file> <col_index> <val> [exclude_row]
 validate_unique() {
     local data_file="$1"
     local col_index="$2"
     local val="$3"
+    local exclude_row="${4:-0}"
     local delim="${DELIMITER:-:}"
 
     if [[ -z "$val" || ! -f "$data_file" ]]; then
         return 0
     fi
 
-    while IFS="$delim" read -ra fields; do
+    local row_num=0
+    local line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        ((row_num++))
+        if [[ "$row_num" -eq "$exclude_row" ]]; then
+            continue
+        fi
+
+        local -a fields=()
+        IFS="$delim" read -ra fields <<< "${line}${delim}_end_"
         if [[ "${fields[$col_index]}" == "$val" ]]; then
             return 1
         fi
@@ -106,14 +116,16 @@ validate_unique() {
 }
 
 # Primary key must be both NOT NULL and UNIQUE
+# Usage: validate_primary_key <data_file> <col_index> <val> [exclude_row]
 validate_primary_key() {
     local data_file="$1"
     local col_index="$2"
     local val="$3"
+    local exclude_row="${4:-0}"
 
     if ! validate_not_null "$val"; then
         return 1
     fi
 
-    validate_unique "$data_file" "$col_index" "$val"
+    validate_unique "$data_file" "$col_index" "$val" "$exclude_row"
 }

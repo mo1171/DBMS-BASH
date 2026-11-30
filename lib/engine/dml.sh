@@ -5,11 +5,12 @@
 
 # Validate a delimited row against .meta rules (DEFAULT, NOT NULL, TYPE, UNIQUE, PK)
 # Outputs the validated row (with defaults applied) to stdout on success
-# Usage: engine_validate_row <meta_file> <data_file> <row_data>
+# Usage: engine_validate_row <meta_file> <data_file> <row_data> [exclude_row]
 engine_validate_row() {
     local meta_file="$1"
     local data_file="$2"
     local row_data="$3"
+    local exclude_row="${4:-0}"
     local delim="${DELIMITER:-:}"
 
     local -a values=()
@@ -27,7 +28,7 @@ engine_validate_row() {
     local col_index=0
     local col_name datatype is_pk not_null is_unique default_val
 
-    while IFS=: read -r col_name datatype is_pk not_null is_unique default_val; do
+    while IFS=: read -r col_name datatype is_pk not_null is_unique default_val || [[ -n "$col_name" ]]; do
         local val="${values[$col_index]}"
 
         # 1. Apply DEFAULT if input is empty
@@ -49,12 +50,12 @@ engine_validate_row() {
 
         # 4. Check PRIMARY KEY / UNIQUE
         if [[ "$is_pk" == "1" ]]; then
-            if ! validate_primary_key "$data_file" "$col_index" "$val"; then
+            if ! validate_primary_key "$data_file" "$col_index" "$val" "$exclude_row"; then
                 echo "Error: Duplicate or invalid Primary Key '${val}' for column '${col_name}'." >&2
                 return 1
             fi
         elif [[ "$is_unique" == "1" ]]; then
-            if ! validate_unique "$data_file" "$col_index" "$val"; then
+            if ! validate_unique "$data_file" "$col_index" "$val" "$exclude_row"; then
                 echo "Error: Value '${val}' already exists for UNIQUE column '${col_name}'." >&2
                 return 1
             fi
@@ -117,7 +118,7 @@ engine_update() {
     local pk_index=-1
     local idx=0
     local col_name datatype is_pk not_null is_unique default_val
-    while IFS=: read -r col_name datatype is_pk not_null is_unique default_val; do
+    while IFS=: read -r col_name datatype is_pk not_null is_unique default_val || [[ -n "$col_name" ]]; do
         if [[ "$is_pk" == "1" ]]; then
             pk_index="$idx"
             break
@@ -130,34 +131,44 @@ engine_update() {
         return 1
     fi
 
-    # Validate the new row values
-    local validated_row
-    if ! validated_row="$(engine_validate_row "$meta_file" "$data_file" "$new_row_data")"; then
-        return 1
-    fi
-
-    # Rewrite .data replacing the matching row
-    local tmp_file
-    tmp_file="$(mktemp)"
+    # Locate the matching row number before validating
+    local row_num=0
     local found=0
     local line
-
-    while IFS= read -r line; do
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        ((row_num++))
         local -a fields=()
         IFS="$delim" read -ra fields <<< "${line}${delim}_end_"
         if [[ "${fields[$pk_index]}" == "$pk_value" ]]; then
-            echo "$validated_row" >> "$tmp_file"
             found=1
-        else
-            echo "$line" >> "$tmp_file"
+            break
         fi
     done < "$data_file"
 
     if [[ "$found" -eq 0 ]]; then
-        rm -f "$tmp_file"
         echo "Error: No row found with Primary Key '${pk_value}'." >&2
         return 1
     fi
+
+    # Validate the new row values, skipping row_num for uniqueness checks
+    local validated_row
+    if ! validated_row="$(engine_validate_row "$meta_file" "$data_file" "$new_row_data" "$row_num")"; then
+        return 1
+    fi
+
+    # Rewrite .data replacing line number row_num
+    local tmp_file
+    tmp_file="$(mktemp)"
+    local current_row=0
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        ((current_row++))
+        if [[ "$current_row" -eq "$row_num" ]]; then
+            echo "$validated_row" >> "$tmp_file"
+        else
+            echo "$line" >> "$tmp_file"
+        fi
+    done < "$data_file"
 
     mv "$tmp_file" "$data_file"
     return 0
