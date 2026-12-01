@@ -174,22 +174,113 @@ engine_update() {
     return 0
 }
 
-# Select rows from a table
+# Select and pretty-print all rows from a table with column headers
 # Usage: engine_select_all <db_name> <table_name>
 engine_select_all() {
     local db_name="$1"
     local table_name="$2"
+    local delim="${DELIMITER:-:}"
 
-    local data_file="${DATA_DIR}/${db_name}/${table_name}.data"
-    if [[ ! -f "$data_file" ]]; then
+    local db_path="${DATA_DIR}/${db_name}"
+    local meta_file="${db_path}/${table_name}.meta"
+    local data_file="${db_path}/${table_name}.data"
+
+    if [[ ! -f "$meta_file" || ! -f "$data_file" ]]; then
         echo "Error: Table '${table_name}' does not exist." >&2
         return 1
     fi
 
-    cat "$data_file"
+    # Build header line from .meta column names
+    local -a headers=()
+    local col_name _rest
+    while IFS=: read -r col_name _rest || [[ -n "$col_name" ]]; do
+        headers+=("$col_name")
+    done < "$meta_file"
+
+    local header_line
+    header_line=$(IFS="$delim"; echo "${headers[*]}")
+    local pad=""
+    local i
+    for ((i = 0; i < ${#headers[@]}; i++)); do
+        pad="${pad}   "
+    done
+
+    echo ""
+    echo "# =============================================="
+    echo "#${pad}Table: [${table_name}]"
+    echo "# =============================================="
+    if [[ ! -s "$data_file" ]]; then
+        echo "$header_line" | tr "$delim" '\t'
+        echo "(0 rows)"
+        return 0
+    fi
+
+{
+        echo "$header_line"
+        echo "$header_line" | sed "s/[^${delim}]/-/g"
+        cat "$data_file"
+    } | sed "s/${delim}/${delim}| /g" | column -t -s "$delim"
 }
 
-# Delete rows from a table
+# Delete a single row by Primary Key value
+# Usage: engine_delete_by_pk <db_name> <table_name> <pk_value>
+engine_delete_by_pk() {
+    local db_name="$1"
+    local table_name="$2"
+    local pk_value="$3"
+    local delim="${DELIMITER:-:}"
+
+    local db_path="${DATA_DIR}/${db_name}"
+    local meta_file="${db_path}/${table_name}.meta"
+    local data_file="${db_path}/${table_name}.data"
+
+    if [[ ! -f "$meta_file" || ! -f "$data_file" ]]; then
+        echo "Error: Table '${table_name}' does not exist." >&2
+        return 1
+    fi
+
+    local pk_index=-1
+    local idx=0
+    local col_name datatype is_pk _rest
+    while IFS=: read -r col_name datatype is_pk _rest || [[ -n "$col_name" ]]; do
+        if [[ "$is_pk" == "1" ]]; then
+            pk_index="$idx"
+            break
+        fi
+        ((idx++))
+    done < "$meta_file"
+
+    if [[ "$pk_index" -eq -1 ]]; then
+        echo "Error: Table '${table_name}' has no Primary Key defined." >&2
+        return 1
+    fi
+
+    local tmp_file
+    tmp_file="$(mktemp)"
+    local found=0
+    local line
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        local -a fields=()
+        IFS="$delim" read -ra fields <<< "${line}${delim}_end_"
+        if [[ "${fields[$pk_index]}" == "$pk_value" ]]; then
+            found=1
+        else
+            echo "$line" >> "$tmp_file"
+        fi
+    done < "$data_file"
+
+    if [[ "$found" -eq 0 ]]; then
+        rm -f "$tmp_file"
+        echo "Error: No row found with Primary Key '${pk_value}'." >&2
+        return 1
+    fi
+
+    mv "$tmp_file" "$data_file"
+    return 0
+}
+
+# Delete all rows from a table
 # Usage: engine_delete_all <db_name> <table_name>
 engine_delete_all() {
     local db_name="$1"
