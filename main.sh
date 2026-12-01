@@ -1,102 +1,115 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# lib/cli/menu.sh - Interactive CLI Text Menus
+# main.sh - Entry Point for Bash DBMS
 # ==============================================================================
 
-cli_main_menu() {
-    local choice
-    while true; do
-        echo ""
-        echo "=========================================="
-        echo "           Bash DBMS - Main Menu"
-        echo "=========================================="
-        echo "1) Create Database"
-        echo "2) List Databases"
-        echo "3) Connect to Database"
-        echo "4) Drop Database"
-        echo "5) Exit"
-        echo "------------------------------------------"
-        read -rp "Enter choice [1-5]: " choice
 
-        case "$choice" in
-            1)
-                read -rp "Enter database name: " db_name
-                storage_create_db "$db_name"
-                ;;
-            2)
-                echo "Databases:"
-                storage_list_dbs
-                ;;
-            3)
-                read -rp "Enter database name to connect: " db_name
-                if [[ -d "${DATA_DIR}/${db_name}" ]]; then
-                    cli_database_menu "$db_name"
-                else
-                    echo "Database '${db_name}' does not exist."
+# Determine script root directory
+DBMS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export DBMS_ROOT
+
+# Source configuration
+SETTINGS_FILE="${DBMS_ROOT}/config/settings.conf"
+if [[ -f "$SETTINGS_FILE" ]]; then
+    # shellcheck source=/dev/null
+    source "$SETTINGS_FILE"
+else
+    echo "Warning: Configuration file not found at ${SETTINGS_FILE}, using defaults."
+    DATA_DIR="./data"
+    DELIMITER=":"
+    DEFAULT_MODE="cli"
+fi
+
+# Resolve DATA_DIR to absolute path if relative
+if [[ "$DATA_DIR" != /* ]]; then
+    DATA_DIR="$(cd "${DBMS_ROOT}" && mkdir -p "${DATA_DIR}" && cd "${DATA_DIR}" && pwd)"
+fi
+export DATA_DIR
+export DELIMITER
+
+# Ensure data directory exists
+mkdir -p "$DATA_DIR"
+
+show_help() {
+    cat <<EOF
+Bash DBMS - File-based Database Management System
+
+Usage:
+  $(basename "$0") [options]
+
+Options:
+  -c, --cli              Launch interactive CLI text menu mode (default)
+  -h, --help             Display this help message and exit
+
+Configuration:
+  Settings are loaded from: ${SETTINGS_FILE}
+  Active database path:    ${DATA_DIR}
+EOF
+}
+
+
+# Source library modules dynamically
+load_libraries() {
+    local module
+    for module in core validation storage engine cli gui sql; do
+        local dir="${DBMS_ROOT}/lib/${module}"
+        if [[ -d "$dir" ]]; then
+            for script in "${dir}"/*.sh; do
+                if [[ -f "$script" ]]; then
+                    # shellcheck source=/dev/null
+                    source "$script"
                 fi
-                ;;
-            4)
-                read -rp "Enter database name to drop: " db_name
-                storage_drop_db "$db_name"
-                ;;
-            5)
-                echo "Goodbye!"
-                break
-                ;;
-            *)
-                echo "Invalid option. Please choose between 1 and 5."
-                ;;
-        esac
+            done
+        fi
     done
 }
 
-cli_database_menu() {
-    local db_name="$1"
-    local choice
-    while true; do
-        echo ""
-        echo "=========================================="
-        echo "   Database: [${db_name}]"
-        echo "=========================================="
-        echo "1) Create Table"
-        echo "2) List Tables"
-        echo "3) Drop Table"
-        echo "4) Insert into Table"
-        echo "5) Select from Table"
-        echo "6) Back to Main Menu"
-        echo "------------------------------------------"
-        read -rp "Enter choice [1-6]: " choice
+main() {
+    local mode="${DEFAULT_MODE:-cli}"
 
-        case "$choice" in
-            1)
-                read -rp "Enter table name: " tbl_name
-                read -rp "Enter schema (e.g., id:int:pk,name:str): " schema
-                storage_create_table "$db_name" "$tbl_name" "$schema"
-                ;;
-            2)
-                echo "Tables in ${db_name}:"
-                storage_list_tables "$db_name"
-                ;;
-            3)
-                read -rp "Enter table name to drop: " tbl_name
-                storage_drop_table "$db_name" "$tbl_name"
-                ;;
-            4)
-                read -rp "Enter table name: " tbl_name
-                read -rp "Enter record values separated by '${DELIMITER}': " record
-                engine_insert "$db_name" "$tbl_name" "$record"
-                ;;
-            5)
-                read -rp "Enter table name: " tbl_name
-                echo "Records in ${tbl_name}:"
-                engine_select_all "$db_name" "$tbl_name"
-                ;;
-            6)
-                break
-                ;;
-            *)
-                echo "Invalid option. Please choose between 1 and 6."
-                ;;
-        esac
-    done
+    # Parse command line arguments
+    if [[ $# -gt 1 ]]; then
+        echo "Error: Only one option is allowed." >&2
+        echo "Use --help for usage details." >&2
+        exit 1
+    fi
+
+    case "${1:-}" in
+        ""|-c|--cli)
+            mode="cli"
+            ;;
+        -h|--help)
+            show_help
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            echo "Use --help for usage details." >&2
+            exit 1
+            ;;
+    esac
+
+    # Load engine and interface libraries
+    load_libraries
+
+    # Dispatch to the chosen interface
+    case "$mode" in
+        cli)
+            if declare -f cli_main_menu &>/dev/null; then
+                cli_main_menu
+            else
+                echo "========================================"
+                echo "       Bash DBMS - CLI Mode"
+                echo "========================================"
+                echo "Status: Engine and storage modules loaded."
+                echo "Ready for module implementations in lib/."
+            fi
+            ;;
+        *)
+            echo "Error: Invalid mode '${mode}'." >&2
+            exit 1
+            ;;
+    esac
 }
+
+main "$@"
