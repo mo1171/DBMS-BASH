@@ -24,10 +24,21 @@ storage_create_table() {
         return 1
     fi
 
-    echo "$meta_spec" > "$meta_file"
-    touch "$data_file"
+ if ! echo "$meta_spec" > "$meta_file"; then
+    echo "Error: Failed to create metadata file." >&2
+    return 1
+fi
+
+if ! touch "$data_file"; then
+    rm -f "$meta_file"
+    echo "Error: Failed to create data file." >&2
+    return 1
+fi
+
+echo "Table '${table_name}' has been created successfully."
+
+return 0
     
-    return 0
 }
 
 
@@ -57,6 +68,11 @@ storage_drop_table() {
         return 1
     fi
 
-    rm -f "$meta_file" "$data_file"
+    if ! rm -f "$meta_file" "$data_file"; then
+        echo "Error: Failed to drop table." >&2
+        return 1
+    fi
+
+    echo "Table '${table_name}' has been deleted successfully."
     return 0
 }
