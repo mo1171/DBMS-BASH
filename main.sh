@@ -39,6 +39,7 @@ Usage:
 
 Options:
   -c, --cli              Launch interactive CLI text menu mode (default)
+  -s, --sql              Launch interactive SQL console mode
   -h, --help             Display this help message and exit
 
 Configuration:
@@ -78,6 +79,9 @@ main() {
         ""|-c|--cli)
             mode="cli"
             ;;
+        -s|--sql)
+            mode="sql"
+            ;;
         -h|--help)
             show_help
             exit 0
@@ -103,6 +107,14 @@ main() {
                 echo "========================================"
                 echo "Status: Engine and storage modules loaded."
                 echo "Ready for module implementations in lib/."
+            fi
+            ;;
+        sql)
+            if declare -f sql_console &>/dev/null; then
+                sql_console
+            else
+                echo "Error: SQL module not loaded." >&2
+                exit 1
             fi
             ;;
         *)
