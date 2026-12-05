@@ -18,7 +18,7 @@ engine_validate_row() {
     unset 'values[-1]'
 
     local col_count
-    col_count=$(wc -l < "$meta_file")
+    col_count=$(awk 'END{print NR}' "$meta_file")
     if [[ "${#values[@]}" -ne "$col_count" ]]; then
         echo "Error: Expected ${col_count} column(s), got ${#values[@]}." >&2
         return 1
@@ -66,8 +66,8 @@ engine_validate_row() {
     done < "$meta_file"
 
     local joined
-    joined=$(IFS="$delim"; echo "${final_values[*]}")
-    echo "$joined"
+    joined=$(IFS="$delim"; printf '%s' "${final_values[*]}")
+    printf '%s\n' "$joined"
     return 0
 }
 
@@ -92,7 +92,10 @@ engine_insert() {
         return 1
     fi
 
-    echo "$validated_row" >> "$data_file"
+    if [[ -s "$data_file" && "$(tail -c 1 "$data_file" | wc -l)" -eq 0 ]]; then
+        printf '\n' >> "$data_file"
+    fi
+    printf '%s\n' "$validated_row" >> "$data_file"
     return 0
 }
 
@@ -164,9 +167,9 @@ engine_update() {
     while IFS= read -r line || [[ -n "$line" ]]; do
         ((current_row++))
         if [[ "$current_row" -eq "$row_num" ]]; then
-            echo "$validated_row" >> "$tmp_file"
+            printf '%s\n' "$validated_row" >> "$tmp_file"
         else
-            echo "$line" >> "$tmp_file"
+            printf '%s\n' "$line" >> "$tmp_file"
         fi
     done < "$data_file"
 
@@ -215,10 +218,15 @@ engine_select_all() {
         return 0
     fi
 
-{
-        echo "$header_line"
-        echo "$header_line" | sed "s/[^${delim}]/-/g"
-        cat "$data_file"
+    {
+        printf '%s\n' "$header_line"
+        printf '%s\n' "${header_line//[^${delim}]/-}"
+        awk -F"$delim" -v OFS="$delim" -v ncols="${#headers[@]}" '{
+            for (i = 1; i <= ncols; i++) {
+                if ($i == "") $i = "NULL"
+            }
+            print
+        }' "$data_file"
     } | sed "s/${delim}/${delim}| /g" | column -t -s "$delim"
 }
 
@@ -266,7 +274,7 @@ engine_delete_by_pk() {
         if [[ "${fields[$pk_index]}" == "$pk_value" ]]; then
             found=1
         else
-            echo "$line" >> "$tmp_file"
+            printf '%s\n' "$line" >> "$tmp_file"
         fi
     done < "$data_file"
 

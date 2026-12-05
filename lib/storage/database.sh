@@ -1,4 +1,4 @@
-  #!/usr/bin/env bash
+#!/usr/bin/env bash
 
 storage_create_db() {
     local db_name="$1"
@@ -26,20 +26,11 @@ storage_create_db() {
 
 
 storage_list_dbs() {
-    local databases=""
-
-    if [[ -d "$DATA_DIR" ]]; then
-        databases=$(find "$DATA_DIR" -mindepth 1 -maxdepth 1 -type d -printf "%f\n")
+    if [[ ! -d "$DATA_DIR" ]]; then
+        return 0
     fi
 
-    if [[ -z "$databases" ]]; then
-        echo "There are no current databases."
-    else
-        echo "Current databases :"
-        echo "$databases"
-    fi
-
-    return 0
+    find "$DATA_DIR" -mindepth 1 -maxdepth 1 -type d -printf "%f\n" | sort
 }
 
 storage_drop_db() {

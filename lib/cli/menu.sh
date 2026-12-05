@@ -94,6 +94,7 @@ cli_create_table_prompt() {
 
     local meta_lines=""
     local has_pk=0
+    local -a seen_cols=()
     local i
     for ((i = 1; i <= col_count; i++)); do
         echo "--- Column ${i} of ${col_count} ---"
@@ -104,6 +105,14 @@ cli_create_table_prompt() {
             echo "Error: Invalid column name '${col_name}'." >&2
             return 1
         fi
+        local existing
+        for existing in "${seen_cols[@]}"; do
+            if [[ "$existing" == "$col_name" ]]; then
+                echo "Error: Duplicate column name '${col_name}'." >&2
+                return 1
+            fi
+        done
+        seen_cols+=("$col_name")
 
         local col_type
         read -rp "Datatype (int/str): " col_type || return 1
@@ -134,6 +143,10 @@ cli_create_table_prompt() {
             [[ "${uq_ans,,}" == "y" ]] && is_unique=1
 
             read -rp "Default value (leave empty for none): " default_val || return 1
+            if [[ -n "$default_val" ]] && ! validate_datatype "$default_val" "$col_type"; then
+                echo "Error: Invalid default ${col_type} value '${default_val}'." >&2
+                return 1
+            fi
         fi
 
         local line="${col_name}:${col_type}:${is_pk}:${not_null}:${is_unique}:${default_val}"
@@ -184,11 +197,12 @@ cli_insert_prompt() {
 
         local val
         read -rp "  [$((i + 1))/${total}] ${col_names[$i]} (${tags}): " val || return 1
+        val="$(normalize_null "$val")"
         row_vals+=("$val")
     done
 
     local record
-    record=$(IFS="$delim"; echo "${row_vals[*]}")
+    record=$(IFS="$delim"; printf '%s' "${row_vals[*]}")
     if engine_insert "$db_name" "$tbl_name" "$record"; then
         echo "Row inserted successfully."
     fi
@@ -280,6 +294,7 @@ cli_database_menu() {
                 tbl_name="$(trim "$tbl_name")"
                 read -rp "Enter Primary Key value of row to update: " pk_val || break
                 read -rp "Enter new record values separated by '${DELIMITER}': " new_record || break
+                new_record="$(normalize_delimited_nulls "$new_record")"
                 echo "------------------------------------------"
                 if engine_update "$db_name" "$tbl_name" "$pk_val" "$new_record"; then
                     echo "Row updated successfully."

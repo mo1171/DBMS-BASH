@@ -3,14 +3,33 @@
 # lib/validation/validators.sh - Input & Metadata Validation Rules
 # ==============================================================================
 
-# Validate database or table identifier name
-# Rules: Non-empty, starts with a letter, contains only alphanumeric and underscores
+# Check if an identifier is a reserved SQL/DBMS keyword (case-insensitive)
+is_reserved_keyword() {
+    case "${1,,}" in
+        select|from|where|insert|into|values|update|set|delete|\
+        create|drop|alter|table|tables|database|databases|use|show|\
+        primary|key|pk|not|null|unique|default|int|integer|str|string|\
+        and|or|is|exit|quit|help|true|false)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# Validate database, table, or column identifier name
+# Rules: Non-empty, starts with a letter, contains only alphanumeric and underscores,
+# and is not a reserved SQL/DBMS keyword.
 validate_identifier() {
     local name="$1"
     if [[ -z "$name" ]]; then
         return 1
     fi
     if [[ ! "$name" =~ ^[a-zA-Z][a-zA-Z0-9_]*$ ]]; then
+        return 1
+    fi
+    if is_reserved_keyword "$name"; then
         return 1
     fi
     return 0
@@ -35,11 +54,11 @@ validate_int() {
     [[ "$val" =~ ^-?[0-9]+$ ]]
 }
 
-# Validate a string value (cannot contain the delimiter)
+# Validate a string value (cannot contain the delimiter or newlines)
 validate_str() {
     local val="$1"
     local delim="${DELIMITER:-:}"
-    [[ "$val" != *"$delim"* ]]
+    [[ "$val" != *"$delim"* && "$val" != *$'\n'* ]]
 }
 
 # Validate a value against a column's datatype
@@ -72,9 +91,9 @@ apply_default() {
     local default_val="$2"
 
     if [[ -z "$val" && -n "$default_val" ]]; then
-        echo "$default_val"
+        printf '%s\n' "$default_val"
     else
-        echo "$val"
+        printf '%s\n' "$val"
     fi
 }
 
