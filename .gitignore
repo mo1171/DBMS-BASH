@@ -1,6 +1,8 @@
 # Runtime database storage (data files are gitignored)
 data/*
 !data/.gitkeep
+docs/*
+tests/*
 
 # Log files
 *.log

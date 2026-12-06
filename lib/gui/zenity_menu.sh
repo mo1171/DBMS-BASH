@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# ==============================================================================
+# lib/gui/zenity_menu.sh - Zenity Graphical Interface (Bonus Front Door)
+# ==============================================================================
+# Graphical alternative to CLI text menus. Delegates all logic to lib/storage/
+# and lib/engine/.
+# ==============================================================================
 
 gui_main_menu() {
     if ! command -v zenity &>/dev/null; then
@@ -280,4 +286,3 @@ gui_database_menu() {
         esac
     done
 }
-

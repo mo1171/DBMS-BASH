@@ -2,19 +2,62 @@
 # ==============================================================================
 # lib/sql/parser.sh - SQL Query Parser & Dispatcher (Bonus Front Door)
 # ==============================================================================
-# Translates typed SQL statements into calls to lib/storage/ and lib/engine/.
+# Single-statement SQL console with quote masking, strict literal validation,
+# and column projection support.
 # ==============================================================================
 
 SQL_CURRENT_DB=""
+SQL_QUOTED_STRINGS=()
+SQL_MASKED_TEXT=""
 
-# Strip surrounding single or double quotes and outer whitespace
+# Replace all '...' and "..." literals with __SQLQ_<idx>__ placeholders
+sql_mask_quotes() {
+    local rest="$1"
+    local masked=""
+    SQL_QUOTED_STRINGS=()
+
+    while [[ "$rest" =~ (\'[^\']*\'|\"[^\"]*\") ]]; do
+        local match="${BASH_REMATCH[1]}"
+        local prefix="${rest%%"$match"*}"
+        local idx="${#SQL_QUOTED_STRINGS[@]}"
+
+        # Store unquoted inner string
+        SQL_QUOTED_STRINGS+=("${match:1:${#match}-2}")
+        masked+="${prefix}__SQLQ_${idx}__"
+        rest="${rest#*"$match"}"
+    done
+
+    masked+="$rest"
+
+    # Any leftover ' or " means an unclosed quote
+    if [[ "$masked" == *"'"* || "$masked" == *'"'* ]]; then
+        echo "Error: Unclosed quote in SQL statement." >&2
+        return 1
+    fi
+
+    SQL_MASKED_TEXT="$masked"
+    return 0
+}
+
+# Resolve __SQLQ_<idx>__ placeholders, raw quoted strings, or integer literals
 sql_unquote() {
     local s
     s="$(trim "$1")"
-    if [[ ( "$s" == \"*\" && "$s" == *\" ) || ( "$s" == \'*\' && "$s" == *\' ) ]]; then
-        s="${s:1:${#s}-2}"
+
+    if [[ "$s" =~ ^__SQLQ_([0-9]+)__$ ]]; then
+        local idx="${BASH_REMATCH[1]}"
+        printf '%s\n' "${SQL_QUOTED_STRINGS[$idx]}"
+        return 0
+    elif [[ ( "$s" == \"*\" && "$s" == *\" && ${#s} -ge 2 ) || ( "$s" == \'*\' && "$s" == *\' && ${#s} -ge 2 ) ]]; then
+        printf '%s\n' "${s:1:${#s}-2}"
+        return 0
+    elif [[ "$s" =~ ^-?[0-9]+$ ]]; then
+        printf '%s\n' "$s"
+        return 0
+    else
+        echo "Error: Invalid literal '${s}'. Strings must be enclosed in single or double quotes." >&2
+        return 1
     fi
-    echo "$s"
 }
 
 sql_print_help() {
@@ -28,7 +71,7 @@ Supported SQL Commands:
   CREATE TABLE <tbl> (<col> <int|str> [PK] [NOT NULL] [UNIQUE] [DEFAULT <val>], ...);
   DROP TABLE <tbl>;
   INSERT INTO <tbl> VALUES (<v1>, <v2>, ...);
-  SELECT * FROM <tbl> [WHERE <col> = <val>];
+  SELECT * | <col1, col2, ...> FROM <tbl> [WHERE <col> = <val>];
   UPDATE <tbl> SET <col1>=<v1>, ... WHERE <pk_col>=<pk_val>;
   DELETE FROM <tbl> [WHERE <pk_col> = <pk_val>];
   HELP; | EXIT; | QUIT;
@@ -64,7 +107,12 @@ sql_console() {
         buffer="$(trim "$buffer")"
 
         if [[ "$buffer" == *";" ]]; then
-            local clean_query="${buffer%;}"
+            if ! sql_mask_quotes "$buffer"; then
+                buffer=""
+                continue
+            fi
+
+            local clean_query="${SQL_MASKED_TEXT%;}"
             clean_query="$(trim "$clean_query")"
             sql_execute "$clean_query"
             buffer=""
@@ -128,13 +176,16 @@ sql_handle_create_table() {
                     if [[ "${tokens[$((i+1))]^^}" == "NULL" ]]; then
                         not_null=1
                         ((i++))
+                    else
+                        echo "Error: Expected 'NULL' after 'NOT' in column '${col_name}'." >&2
+                        return 1
                     fi
                     ;;
                 UNIQUE)
                     is_unique=1
                     ;;
                 DEFAULT)
-                    default_val="$(sql_unquote "${tokens[$((i+1))]}")"
+                    default_val="$(sql_unquote "${tokens[$((i+1))]}")" || return 1
                     ((i++))
                     ;;
             esac
@@ -169,14 +220,14 @@ sql_handle_insert() {
     local vals_raw="${BASH_REMATCH[2]}"
     local delim="${DELIMITER:-:}"
 
-    local -a raw_vals=()
+    local -a raw_vals=() clean_vals=()
     IFS=',' read -ra raw_vals <<< "${vals_raw},_end_"
     unset 'raw_vals[-1]'
 
-    local -a clean_vals=()
-    local v
+    local v clean_v
     for v in "${raw_vals[@]}"; do
-        clean_vals+=("$(sql_unquote "$v")")
+        clean_v="$(sql_unquote "$v")" || return 1
+        clean_vals+=("$clean_v")
     done
 
     local row_data
@@ -184,7 +235,99 @@ sql_handle_insert() {
     engine_insert "$SQL_CURRENT_DB" "$tbl_name" "$row_data" && echo "1 row inserted."
 }
 
-# Parse SELECT * FROM <tbl> [WHERE <col> = <val>]
+# Pretty-print selected column indices from a table with optional WHERE filter
+sql_print_projection() {
+    local meta_file="$1"
+    local data_file="$2"
+    local col_indices_csv="$3"
+    local filter_idx="$4"
+    local filter_val="$5"
+    local delim="${DELIMITER:-:}"
+
+    local -a all_cols=()
+    local col_name _rest
+    while IFS=: read -r col_name _rest || [[ -n "$col_name" ]]; do
+        all_cols+=("$col_name")
+    done < "$meta_file"
+
+    local -a sel_indices=()
+    IFS=',' read -ra sel_indices <<< "$col_indices_csv"
+
+    local -a sel_headers=()
+    local idx
+    for idx in "${sel_indices[@]}"; do
+        sel_headers+=("${all_cols[$idx]}")
+    done
+
+    local header_line
+    header_line=$(IFS="$delim"; echo "${sel_headers[*]}")
+
+    local -a matched_lines=()
+    local line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        local -a fields=()
+        IFS="$delim" read -ra fields <<< "${line}${delim}_end_"
+        unset 'fields[-1]'
+
+        if [[ "$filter_idx" -ge 0 && "${fields[$filter_idx]}" != "$filter_val" ]]; then
+            continue
+        fi
+
+        local -a proj_vals=()
+        for idx in "${sel_indices[@]}"; do
+            proj_vals+=("${fields[$idx]}")
+        done
+        matched_lines+=("$(IFS="$delim"; echo "${proj_vals[*]}")")
+    done < "$data_file"
+
+    if [[ "${#matched_lines[@]}" -eq 0 ]]; then
+        echo "$header_line" | tr "$delim" '\t'
+        echo "(0 rows)"
+        return 0
+    fi
+
+    {
+        echo "$header_line"
+        printf '%s\n' "${matched_lines[@]}"
+    } | awk -F"$delim" '
+        NR == 1 {
+            for (i = 1; i <= NF; i++) {
+                h[i] = $i
+                w[i] = length($i)
+            }
+            ncols = NF
+            next
+        }
+        {
+            rows[NR] = $0
+            for (i = 1; i <= ncols; i++) {
+                len = (length($i) == 0 ? 4 : length($i))
+                if (len > w[i]) w[i] = len
+            }
+        }
+        END {
+            for (i = 1; i <= ncols; i++) {
+                printf "%-" (w[i] + 2) "s", h[i]
+            }
+            printf "\n"
+            for (i = 1; i <= ncols; i++) {
+                for (j = 1; j <= w[i]; j++) printf "-"
+                printf "  "
+            }
+            printf "\n"
+            for (r = 2; r <= NR; r++) {
+                n = split(rows[r], f, FS)
+                for (i = 1; i <= ncols; i++) {
+                    val = (i <= n && f[i] != "" ? f[i] : "NULL")
+                    printf "%-" (w[i] + 2) "s", val
+                }
+                printf "\n"
+            }
+        }
+    '
+}
+
+# Parse SELECT <* | col1, col2> FROM <tbl> [WHERE <col> = <val>]
 sql_handle_select() {
     local query="$1"
     if [[ -z "$SQL_CURRENT_DB" ]]; then
@@ -192,49 +335,89 @@ sql_handle_select() {
         return 1
     fi
 
-    if [[ "$query" =~ ^[Ss][Ee][Ll][Ee][Cc][Tt][[:space:]]+\*[[:space:]]+[Ff][Rr][Oo][Mm][[:space:]]+([a-zA-Z0-9_]+)[[:space:]]+[Ww][Hh][Ee][Rr][Ee][[:space:]]+([a-zA-Z0-9_]+)[[:space:]]*=[[:space:]]*(.+)$ ]]; then
-        local tbl_name="${BASH_REMATCH[1]}"
-        local filter_col="${BASH_REMATCH[2]}"
-        local filter_val
-        filter_val="$(sql_unquote "${BASH_REMATCH[3]}")"
+    local cols_part="" tbl_name="" filter_col="" filter_val="" has_where=0
 
-        local meta_file="${DATA_DIR}/${SQL_CURRENT_DB}/${tbl_name}.meta"
-        local data_file="${DATA_DIR}/${SQL_CURRENT_DB}/${tbl_name}.data"
-        if [[ ! -f "$meta_file" || ! -f "$data_file" ]]; then
-            echo "Error: Table '${tbl_name}' does not exist." >&2
-            return 1
-        fi
+    if [[ "$query" =~ ^[Ss][Ee][Ll][Ee][Cc][Tt][[:space:]]+(.+)[[:space:]]+[Ff][Rr][Oo][Mm][[:space:]]+([a-zA-Z0-9_]+)[[:space:]]+[Ww][Hh][Ee][Rr][Ee][[:space:]]+([a-zA-Z0-9_]+)[[:space:]]*=[[:space:]]*(.+)$ ]]; then
+        cols_part="$(trim "${BASH_REMATCH[1]}")"
+        tbl_name="${BASH_REMATCH[2]}"
+        filter_col="${BASH_REMATCH[3]}"
+        filter_val="$(sql_unquote "${BASH_REMATCH[4]}")" || return 1
+        has_where=1
+    elif [[ "$query" =~ ^[Ss][Ee][Ll][Ee][Cc][Tt][[:space:]]+(.+)[[:space:]]+[Ff][Rr][Oo][Mm][[:space:]]+([a-zA-Z0-9_]+)$ ]]; then
+        cols_part="$(trim "${BASH_REMATCH[1]}")"
+        tbl_name="${BASH_REMATCH[2]}"
+    else
+        echo "Error: Invalid SELECT syntax. Use: SELECT <*|col1,col2> FROM <table> [WHERE col = val]" >&2
+        return 1
+    fi
 
-        local col_idx=-1 idx=0 col_name _rest
-        while IFS=: read -r col_name _rest || [[ -n "$col_name" ]]; do
-            if [[ "$col_name" == "$filter_col" ]]; then
-                col_idx="$idx"
+    local meta_file="${DATA_DIR}/${SQL_CURRENT_DB}/${tbl_name}.meta"
+    local data_file="${DATA_DIR}/${SQL_CURRENT_DB}/${tbl_name}.data"
+    if [[ ! -f "$meta_file" || ! -f "$data_file" ]]; then
+        echo "Error: Table '${tbl_name}' does not exist." >&2
+        return 1
+    fi
+
+    # Fast path for SELECT * without WHERE
+    if [[ "$cols_part" == "*" && "$has_where" -eq 0 ]]; then
+        engine_select_all "$SQL_CURRENT_DB" "$tbl_name"
+        return $?
+    fi
+
+    # Load all column names
+    local -a all_cols=()
+    local col_name _rest
+    while IFS=: read -r col_name _rest || [[ -n "$col_name" ]]; do
+        all_cols+=("$col_name")
+    done < "$meta_file"
+
+    # Resolve selected column indices
+    local -a sel_indices=()
+    if [[ "$cols_part" == "*" ]]; then
+        local i
+        for ((i = 0; i < ${#all_cols[@]}; i++)); do
+            sel_indices+=("$i")
+        done
+    else
+        local -a req_cols=()
+        IFS=',' read -ra req_cols <<< "$cols_part"
+        local req
+        for req in "${req_cols[@]}"; do
+            req="$(trim "$req")"
+            local found_idx=-1 j
+            for ((j = 0; j < ${#all_cols[@]}; j++)); do
+                if [[ "${all_cols[$j]}" == "$req" ]]; then
+                    found_idx="$j"
+                    break
+                fi
+            done
+            if [[ "$found_idx" -eq -1 ]]; then
+                echo "Error: Column '${req}' not found in '${tbl_name}'." >&2
+                return 1
+            fi
+            sel_indices+=("$found_idx")
+        done
+    fi
+
+    # Resolve WHERE column index
+    local filter_idx=-1
+    if [[ "$has_where" -eq 1 ]]; then
+        local j
+        for ((j = 0; j < ${#all_cols[@]}; j++)); do
+            if [[ "${all_cols[$j]}" == "$filter_col" ]]; then
+                filter_idx="$j"
                 break
             fi
-            ((idx++))
-        done < "$meta_file"
-
-        if [[ "$col_idx" -eq -1 ]]; then
+        done
+        if [[ "$filter_idx" -eq -1 ]]; then
             echo "Error: Column '${filter_col}' not found in '${tbl_name}'." >&2
             return 1
         fi
-
-        local delim="${DELIMITER:-:}"
-        local line
-        while IFS= read -r line || [[ -n "$line" ]]; do
-            local -a fields=()
-            IFS="$delim" read -ra fields <<< "${line}${delim}_end_"
-            if [[ "${fields[$col_idx]}" == "$filter_val" ]]; then
-                echo "$line"
-            fi
-        done < "$data_file"
-    elif [[ "$query" =~ ^[Ss][Ee][Ll][Ee][Cc][Tt][[:space:]]+\*[[:space:]]+[Ff][Rr][Oo][Mm][[:space:]]+([a-zA-Z0-9_]+)$ ]]; then
-        local tbl_name="${BASH_REMATCH[1]}"
-        engine_select_all "$SQL_CURRENT_DB" "$tbl_name"
-    else
-        echo "Error: Invalid SELECT syntax. Use: SELECT * FROM <table> [WHERE col = val]" >&2
-        return 1
     fi
+
+    local indices_csv
+    indices_csv=$(IFS=','; echo "${sel_indices[*]}")
+    sql_print_projection "$meta_file" "$data_file" "$indices_csv" "$filter_idx" "$filter_val"
 }
 
 # Parse UPDATE <tbl> SET col1=v1, col2=v2 WHERE <pk_col>=<pk_val>
@@ -254,7 +437,7 @@ sql_handle_update() {
     local set_clause="${BASH_REMATCH[2]}"
     local pk_col="${BASH_REMATCH[3]}"
     local pk_val
-    pk_val="$(sql_unquote "${BASH_REMATCH[4]}")"
+    pk_val="$(sql_unquote "${BASH_REMATCH[4]}")" || return 1
 
     local meta_file="${DATA_DIR}/${SQL_CURRENT_DB}/${tbl_name}.meta"
     local data_file="${DATA_DIR}/${SQL_CURRENT_DB}/${tbl_name}.data"
@@ -306,7 +489,7 @@ sql_handle_update() {
         if [[ "$assign" =~ ^[[:space:]]*([a-zA-Z0-9_]+)[[:space:]]*=[[:space:]]*(.+)$ ]]; then
             local target_col="${BASH_REMATCH[1]}"
             local new_val
-            new_val="$(sql_unquote "${BASH_REMATCH[2]}")"
+            new_val="$(sql_unquote "${BASH_REMATCH[2]}")" || return 1
             local matched=0 j
             for ((j = 0; j < ${#col_names[@]}; j++)); do
                 if [[ "${col_names[$j]}" == "$target_col" ]]; then
@@ -341,7 +524,7 @@ sql_handle_delete() {
     if [[ "$query" =~ ^[Dd][Ee][Ll][Ee][Tt][Ee][[:space:]]+[Ff][Rr][Oo][Mm][[:space:]]+([a-zA-Z0-9_]+)[[:space:]]+[Ww][Hh][Ee][Rr][Ee][[:space:]]+([a-zA-Z0-9_]+)[[:space:]]*=[[:space:]]*(.+)$ ]]; then
         local tbl_name="${BASH_REMATCH[1]}"
         local pk_val
-        pk_val="$(sql_unquote "${BASH_REMATCH[3]}")"
+        pk_val="$(sql_unquote "${BASH_REMATCH[3]}")" || return 1
         engine_delete_by_pk "$SQL_CURRENT_DB" "$tbl_name" "$pk_val" && echo "1 row deleted."
     elif [[ "$query" =~ ^[Dd][Ee][Ll][Ee][Tt][Ee][[:space:]]+[Ff][Rr][Oo][Mm][[:space:]]+([a-zA-Z0-9_]+)$ ]]; then
         local tbl_name="${BASH_REMATCH[1]}"
@@ -372,7 +555,7 @@ sql_execute() {
         storage_list_tables "$SQL_CURRENT_DB"
     elif [[ "$sql" =~ ^[Uu][Ss][Ee][[:space:]]+([a-zA-Z0-9_]+)$ ]]; then
         local db="${BASH_REMATCH[1]}"
-        if [[ -d "${DATA_DIR}/${db}" ]]; then
+        if validate_identifier "$db" && [[ -d "${DATA_DIR}/${db}" ]]; then
             SQL_CURRENT_DB="$db"
             echo "Database changed to '${SQL_CURRENT_DB}'."
         else
