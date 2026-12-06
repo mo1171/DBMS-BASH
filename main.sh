@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# ==============================================================================
-# main.sh - Entry Point for Bash DBMS
-# ==============================================================================
 
 
 # Determine script root directory
@@ -39,6 +36,7 @@ Usage:
 
 Options:
   -c, --cli              Launch interactive CLI text menu mode (default)
+  -g, --gui              Launch Zenity graphical interface mode
   -s, --sql              Launch interactive SQL console mode
   -h, --help             Display this help message and exit
 
@@ -79,6 +77,9 @@ main() {
         ""|-c|--cli)
             mode="cli"
             ;;
+        -g|--gui)
+            mode="gui"
+            ;;
         -s|--sql)
             mode="sql"
             ;;
@@ -109,6 +110,14 @@ main() {
                 echo "Ready for module implementations in lib/."
             fi
             ;;
+        gui)
+            if declare -f gui_main_menu &>/dev/null; then
+                gui_main_menu
+            else
+                echo "Error: GUI module not loaded." >&2
+                exit 1
+            fi
+            ;;
         sql)
             if declare -f sql_console &>/dev/null; then
                 sql_console
@@ -125,3 +134,4 @@ main() {
 }
 
 main "$@"
+
