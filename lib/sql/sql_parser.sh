@@ -82,15 +82,18 @@ sql_console() {
     echo "=========================================="
     echo "       Bash DBMS - SQL Console "
     echo "=========================================="
-    echo "End queries with ';' or type 'exit;' to quit. Type 'help;' for syntax."
+    echo "End queries with ';' or type 'exit;' to quit. Type 'help;' for syntax. Press Ctrl+G to clear query."
     echo ""
 
     local buffer=""
     local line
+    if [[ -t 0 ]]; then
+        bind -x '"\C-g": buffer=""; READLINE_LINE=""; READLINE_POINT=0; printf "\nQuery buffer cleared.\n"' 2>/dev/null || true
+    fi
     while true; do
         local prompt="dbms"
         [[ -n "$SQL_CURRENT_DB" ]] && prompt="dbms(${SQL_CURRENT_DB})"
-        if ! read -rp "${prompt}> " line; then
+        if ! read -e -rp "${prompt}> " line; then
             echo ""
             break
         fi
