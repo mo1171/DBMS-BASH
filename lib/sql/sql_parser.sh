@@ -51,6 +51,9 @@ sql_unquote() {
     elif [[ ( "$s" == \"*\" && "$s" == *\" && ${#s} -ge 2 ) || ( "$s" == \'*\' && "$s" == *\' && ${#s} -ge 2 ) ]]; then
         printf '%s\n' "${s:1:${#s}-2}"
         return 0
+    elif [[ "${s^^}" == "NULL" ]]; then
+        printf '%s\n' ""
+        return 0
     elif [[ "$s" =~ ^-?[0-9]+$ ]]; then
         printf '%s\n' "$s"
         return 0
